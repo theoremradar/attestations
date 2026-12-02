@@ -38,8 +38,9 @@ it or when it is a maintainer's own.
 
 An owner asks by opening an issue here, from the account that owns the repository, naming the
 repository as `owner/name`. The check reads that issue from GitHub before it runs and refuses if
-someone else opened it or if it does not name the repository; nothing is taken on a maintainer's
-word. For now this covers repositories owned by a personal account. One owned by an organization
+someone else opened it, if it does not name the repository, or if it is closed; nothing is taken
+on a maintainer's word. Closing the issue withdraws the request, so a maintainer closes it only
+after the record is written. For now this covers repositories owned by a personal account. One owned by an organization
 can be checked only as a maintainer's own.
 
 A record is filed under a paper only when the repository's own metadata says it formalizes that

@@ -33,7 +33,7 @@ on:
           - own
           - approved
       request_url:
-        description: For approved, the issue here that the repository's owner opened to ask, naming the repository
+        description: For approved, the open issue here that the repository's owner opened to ask, naming the repository
         required: false
         type: string
       comparator_config_path:
@@ -154,7 +154,7 @@ jobs:
               exit 0
             fi
             echo "Push lost a race; trying again ($attempt)."
-            sleep $((attempt * 5))
+            sleep $((attempt * 5 + RANDOM % 5))
           done
           echo "::error::Could not push the record after five tries"
           exit 1

@@ -11,8 +11,8 @@ It refuses when:
   - the commit is not on the repository's own default branch. The pipeline fetches a commit by
     its id alone, and a hosting service may serve a commit pushed to a fork through the parent's
     address. Requiring the default branch closes that door;
-  - the check is asked for on an owner's behalf and the issue given was not opened here, by the
-    account that owns the repository, naming the repository.
+  - the check is asked for on an owner's behalf and the issue given is not an open issue here,
+    opened by the account that owns the repository and naming the repository.
 
 Nothing here runs the repository's code or reads its files.
 
@@ -57,6 +57,14 @@ def is_plain_path(text, pattern: re.Pattern) -> bool:
 # The two sentences the pipeline accepts from an outside caller, word for word.
 OWN = "I am a responsible author or maintainer"
 APPROVED = "I have approval from a responsible author or maintainer"
+
+
+def names_repository(text: str, full_name: str) -> bool:
+    """Whether the text names this repository and not one whose name merely starts or ends with
+    it: `alice/proof-v2` and `bob-alice/proof` do not name `alice/proof`. A web address, a `.git`
+    ending and a full stop after the name are all ways of naming it."""
+    return bool(re.search(rf"(?<![A-Za-z0-9._-]){re.escape(full_name.lower())}(?:\.git)?(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])",
+                          text.lower()))
 
 
 class Refusal(Exception):
@@ -151,8 +159,11 @@ def decide(inputs: dict, this_repository: str, ref: str, ask) -> dict:
         author = issue.get("user") if isinstance(issue.get("user"), dict) else {}
         if str(author.get("login", "")).lower() != login.lower():
             raise Refusal("the issue was not opened by the account that owns the repository")
-        said = f"{issue.get('title') or ''}\n{issue.get('body') or ''}".lower()
-        if full_name.lower() not in said:
+        # An owner withdraws a request by closing its issue, so the issue is closed by a maintainer
+        # only after the record is written.
+        if issue.get("state") != "open":
+            raise Refusal("the issue is closed; an owner's request counts while its issue is open")
+        if not names_repository(f"{issue.get('title') or ''}\n{issue.get('body') or ''}", full_name):
             raise Refusal("the issue does not name the repository")
         options["authorization_relationship"] = APPROVED
         options["authorization_evidence"] = f"Asked for by the repository's owner, @{login}, in {request_url}"

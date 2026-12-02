@@ -22,7 +22,7 @@ def github(repo=None, compare=None, issue=None):
     info = {"full_name": REPO, "private": False, "visibility": "public", "fork": False, "archived": False,
             "disabled": False, "default_branch": "main", "owner": {"login": "Someone", "type": "User"}}
     info.update(repo or {})
-    opened = {"number": 4, "user": {"login": "Someone"}, "title": "Please check my proof",
+    opened = {"number": 4, "state": "open", "user": {"login": "Someone"}, "title": "Please check my proof",
               "body": f"The repository is {REPO}, at its newest commit."}
     opened.update(issue or {})
     asked = []
@@ -85,8 +85,23 @@ class Prepare(unittest.TestCase):
             decide(asking, github(issue={"body": "Please check my other repository."}))
         with self.assertRaisesRegex(prepare.Refusal, "personal account"):
             decide(asking, github(repo={"owner": {"login": "Someone", "type": "Organization"}}))
+        with self.assertRaisesRegex(prepare.Refusal, "closed"):
+            decide(asking, github(issue={"state": "closed"}))
         # The owner's name and the repository's are matched whatever their letter case.
         decide(asking, github(issue={"user": {"login": "SOMEONE"}, "body": REPO.upper()}))
+
+    def test_an_issue_about_a_repository_with_a_longer_name_does_not_name_this_one(self):
+        url = f"https://github.com/{HERE}/issues/4"
+        asking = inputs(relationship="approved", request_url=url)
+        for body in (f"Please check {REPO}-v2, not the older one.", f"Please check {REPO}2", f"See other-{REPO}",
+                     f"See x.{REPO}", f"Please check {REPO}.github", f"Please check {REPO}_draft"):
+            with self.assertRaisesRegex(prepare.Refusal, "does not name the repository", msg=body):
+                decide(asking, github(issue={"body": body}))
+        for body in (f"Please check {REPO}.", f"https://github.com/{REPO}", f"https://github.com/{REPO}.git",
+                     f"({REPO})", f"https://github.com/{REPO}/tree/main, thank you", f"`{REPO}`"):
+            decide(asking, github(issue={"body": body}))
+        # The title alone can name it.
+        decide(asking, github(issue={"title": f"Check {REPO}", "body": None}))
 
     def test_the_request_link_is_written_one_way(self):
         out = decide(inputs(relationship="approved", request_url=f"https://github.com/{HERE.upper()}/issues/0004"))
