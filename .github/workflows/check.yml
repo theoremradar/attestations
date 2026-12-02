@@ -1,0 +1,162 @@
+name: Check a formalization
+
+# Three jobs, each on its own fresh machine:
+#
+#   prepare  reads the request and asks GitHub about the repository. Fetches and builds nothing.
+#   verify   Palomar's public pipeline, unchanged, pinned by commit. The only job that touches the
+#            checked repository's code, which it builds inside the pipeline's sandbox. It can read
+#            this public repository and nothing else: no secrets, no write access.
+#   record   reads the report verify left behind, as data, and commits a record. It never checks
+#            out or runs the checked repository's code. It is the only job that can write here.
+#
+# Only someone with write access to this repository can start a run.
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Public GitHub repository to check, as owner/name
+        required: true
+        type: string
+      commit:
+        description: The commit to check, all 40 characters. It must be on the default branch.
+        required: true
+        type: string
+      arxiv_ids:
+        description: The paper it formalizes, as an arXiv number without a version (commas between several)
+        required: true
+        type: string
+      relationship:
+        description: "own: a maintainer's own repository. approved: its owner asked for the check."
+        required: true
+        type: choice
+        options:
+          - own
+          - approved
+      requested_by:
+        description: For approved, the GitHub account that asked. It must own the repository.
+        required: false
+        type: string
+      request_url:
+        description: For approved, the issue here in which they asked
+        required: false
+        type: string
+      comparator_config_path:
+        description: Path of the comparator file
+        required: false
+        default: comparator.json
+        type: string
+      allow_fork:
+        description: Check a repository that is a fork
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  prepare:
+    name: Read the request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      repository: ${{ steps.decide.outputs.repository }}
+      commit: ${{ steps.decide.outputs.commit }}
+      arxiv_ids: ${{ steps.decide.outputs.arxiv_ids }}
+      request_id: ${{ steps.decide.outputs.request_id }}
+      request_url: ${{ steps.decide.outputs.request_url }}
+      authorization: ${{ steps.decide.outputs.authorization }}
+      options_json: ${{ steps.decide.outputs.options_json }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Decide whether the check may run
+        id: decide
+        env:
+          # Read-only, and used only to ask GitHub about public repositories.
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REPOSITORY: ${{ inputs.repository }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+          INPUT_ARXIV_IDS: ${{ inputs.arxiv_ids }}
+          INPUT_RELATIONSHIP: ${{ inputs.relationship }}
+          INPUT_REQUESTED_BY: ${{ inputs.requested_by }}
+          INPUT_REQUEST_URL: ${{ inputs.request_url }}
+          INPUT_COMPARATOR_CONFIG_PATH: ${{ inputs.comparator_config_path }}
+          INPUT_ALLOW_FORK: ${{ inputs.allow_fork }}
+        run: python3 -I scripts/prepare.py
+
+  verify:
+    name: Palomar's mechanical pipeline
+    needs: prepare
+    permissions:
+      contents: read
+    # The commit after @ and pipeline_commit must be the same. Changing them is a deliberate
+    # change to what every later record means; PIPELINE_COMMIT below must change with them.
+    uses: PalomarRegistry/PalomarSubmission/.github/workflows/submission.yml@351a8fde2398f75215fc3e4ada37061d0ef4f151
+    with:
+      repository: ${{ needs.prepare.outputs.repository }}
+      commit: ${{ needs.prepare.outputs.commit }}
+      pipeline_commit: 351a8fde2398f75215fc3e4ada37061d0ef4f151
+      request_id: ${{ needs.prepare.outputs.request_id }}
+      mode: full
+      # Never left blank: the pipeline's default profile needs runners an outside repository lacks.
+      execution_profile: palomar-standard-v1
+      options: ${{ needs.prepare.outputs.options_json }}
+
+  record:
+    name: Write the record
+    needs: [prepare, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      PIPELINE_COMMIT: 351a8fde2398f75215fc3e4ada37061d0ef4f151
+      REPOSITORY: ${{ needs.prepare.outputs.repository }}
+      COMMIT: ${{ needs.prepare.outputs.commit }}
+      ARXIV_IDS: ${{ needs.prepare.outputs.arxiv_ids }}
+      REQUEST_ID: ${{ needs.prepare.outputs.request_id }}
+      REQUEST_URL: ${{ needs.prepare.outputs.request_url }}
+      AUTHORIZATION: ${{ needs.prepare.outputs.authorization }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Fetch the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mechanical-report-${{ needs.prepare.outputs.request_id }}
+          path: ${{ runner.temp }}/report
+      # Two runs can finish together. Each starts again from the newest main, writes its record,
+      # rebuilds the index from every record, and pushes; a push that loses the race is retried.
+      - name: Write the record and the index
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch --quiet origin main
+            git reset --quiet --hard origin/main
+            python3 -I scripts/record.py \
+              --report "$RUNNER_TEMP/report/mechanical-report.json" \
+              --repository "$REPOSITORY" --commit "$COMMIT" --arxiv-ids "$ARXIV_IDS" \
+              --run-repository "$GITHUB_REPOSITORY" --run-url "$RUN_URL" \
+              --pipeline-commit "$PIPELINE_COMMIT" --authorization "$AUTHORIZATION" \
+              --request-url "$REQUEST_URL"
+            git add records index.json
+            if git diff --cached --quiet; then
+              echo "Nothing new to record."
+              exit 0
+            fi
+            git commit --quiet -m "Record check $REQUEST_ID"
+            if git push --quiet origin HEAD:main; then
+              exit 0
+            fi
+            echo "Push lost a race; trying again ($attempt)."
+            sleep $((attempt * 5))
+          done
+          echo "::error::Could not push the record after five tries"
+          exit 1

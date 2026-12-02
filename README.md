@@ -1,0 +1,45 @@
+# Attestations
+
+Records of mechanical checks of Lean 4 formalizations, kept as plain files in Git.
+
+Each record says: this commit of this public repository was built on a fresh machine, and its
+proof proves the statements recorded beside it. The check is
+[Palomar's public pipeline](https://github.com/PalomarRegistry/PalomarSubmission), unchanged and
+pinned to one commit, run here rather than in the checked repository, so that the repository's
+owner has no hand in the machine that judges it.
+
+**A record is not a review.** It says nothing about whether the formal statements say what the
+paper says, and it is not a registration on the Palomar registry. [SPEC.md](SPEC.md) says exactly
+what a record means and how to repeat the check behind one.
+
+## What is here
+
+| | |
+|---|---|
+| `index.json` | Every record, newest first. The one file a reader needs. |
+| `records/` | One file per check. |
+| `SPEC.md` | The record format, and what a record does and does not say. |
+| `.github/workflows/check.yml` | The check: three jobs, described at the top of the file. |
+| `scripts/` | The two scripts the check uses, and their tests. |
+
+## What can be checked
+
+A public repository in the form the Palomar registry accepts: a statement file, a comparator
+file, `formalization.yaml`, a licence, and a pinned Lean toolchain. The
+[palomar-agent-template](https://github.com/theoremradar/palomar-agent-template) produces that
+form. The commit must be on the repository's default branch, and a fork is not checked unless a
+maintainer allows it.
+
+## How a check is started
+
+A maintainer of this repository starts each run by hand, naming the repository, the commit and
+the paper. Nobody else can start one. A check is run on a repository only when its owner asks for
+it or when it is a maintainer's own.
+
+## Running the tests
+
+```bash
+python3 -m unittest discover -s scripts -p 'test_*.py'
+```
+
+They are offline: nothing is fetched and no repository is checked.
