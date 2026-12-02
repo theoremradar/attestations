@@ -21,6 +21,7 @@ what a record means and how to repeat the check behind one.
 | `SPEC.md` | The record format, and what a record does and does not say. |
 | `.github/workflows/check.yml` | The check: three jobs, described at the top of the file. |
 | `scripts/` | The two scripts the check uses, and their tests. |
+| `LICENSE`, `LICENSE-RECORDS` | The licences: see the end of this page. |
 
 ## What can be checked
 
@@ -53,3 +54,12 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 ```
 
 They are offline: nothing is fetched and no repository is checked.
+
+## Licence
+
+The code here (`scripts/` and `.github/`) is under the MIT licence, in `LICENSE`. The records
+(`index.json` and everything in `records/`) are dedicated to the public domain under CC0 1.0, in
+`LICENSE-RECORDS`: copy them, republish them, build on them, with no need to ask.
+
+Neither covers what a record points to. A checked repository keeps its own licence, and so does
+the pipeline that checks it.
