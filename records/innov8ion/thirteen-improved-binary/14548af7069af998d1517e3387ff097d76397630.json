@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "kind": "mechanically-checked",
+  "subject": {
+    "repository": "innov8ion/thirteen-improved-binary",
+    "commit": "14548af7069af998d1517e3387ff097d76397630",
+    "challenge_path": "Challenge.lean",
+    "challenge_sha256": "be8ccea15c6a7aed2567afdd05b1f45fe1a3e272bc5850aa33a3ed7fc8c20090",
+    "arxiv_ids": [
+      "2611.24958"
+    ]
+  },
+  "theorem_names": [
+    "ThirteenImprovedBinary.code16d4",
+    "ThirteenImprovedBinary.code20d4",
+    "ThirteenImprovedBinary.code25d4",
+    "ThirteenImprovedBinary.code29d4",
+    "ThirteenImprovedBinary.code29d6",
+    "ThirteenImprovedBinary.code36d4",
+    "ThirteenImprovedBinary.code38d4",
+    "ThirteenImprovedBinary.code39d4",
+    "ThirteenImprovedBinary.code44d4",
+    "ThirteenImprovedBinary.code54d4",
+    "ThirteenImprovedBinary.code55d4",
+    "ThirteenImprovedBinary.code60d4",
+    "ThirteenImprovedBinary.code62d4"
+  ],
+  "definition_names": [],
+  "checked_at": "2026-12-02T21:31:25Z",
+  "by": "theoremradar/attestations",
+  "evidence": {
+    "run_url": "https://github.com/theoremradar/attestations/actions/runs/46970061949",
+    "pipeline": "PalomarRegistry/PalomarSubmission",
+    "pipeline_commit": "351a8fde2398f75215fc3e4ada37061d0ef4f151",
+    "profile": "palomar-standard-v1",
+    "lean_toolchain": "leanprover/lean4:v4.35.0-rc2",
+    "report_sha256": "39c72ae4c2502ab844e88ccfe677952225fd73d8cac300f4966a95e32934e4b0"
+  },
+  "authorization": "maintainer"
+}
