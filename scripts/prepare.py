@@ -2,7 +2,8 @@
 
 Runs before anything is fetched or built. It reads the request (a repository, a commit, the papers
 it is said to formalize, and on whose behalf it is asked), asks GitHub two questions about the
-repository, and either refuses or prints the values the next job needs.
+repository (and, for an owner's request, reads the issue in which they asked), and either refuses
+or prints the values the next job needs.
 
 It refuses when:
   - a field is not in the expected form;
@@ -10,7 +11,8 @@ It refuses when:
   - the commit is not on the repository's own default branch. The pipeline fetches a commit by
     its id alone, and a hosting service may serve a commit pushed to a fork through the parent's
     address. Requiring the default branch closes that door;
-  - the check is asked for on someone else's behalf and that person is not the repository's owner.
+  - the check is asked for on an owner's behalf and the issue given was not opened here, by the
+    account that owns the repository, naming the repository.
 
 Nothing here runs the repository's code or reads its files.
 
@@ -29,10 +31,28 @@ import urllib.request
 API = "https://api.github.com"
 REPOSITORY_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
-ARXIV_ID_RE = re.compile(r"^\d{4}\.\d{4,5}$")
+# Digits are written [0-9] throughout: in Python, \d also matches digits of other scripts.
+ARXIV_ID_RE = re.compile(r"^[0-9]{4}\.[0-9]{4,5}$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 CONFIG_PATH_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}\.json$")
+ISSUE_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100})/issues/([0-9]{1,9})$")
 MAX_PAPERS = 5
+MAX_ANSWER_BYTES = 32 * 1024 * 1024
+
+
+def is_repository(text) -> bool:
+    """owner/name as GitHub writes one. A name of `.` or `..`, or one ending in `.git`, is refused:
+    the first two are steps in a path, and GitHub itself allows none of the three."""
+    if not isinstance(text, str) or not REPOSITORY_RE.fullmatch(text):
+        return False
+    name = text.split("/", 1)[1]
+    return name not in (".", "..") and not name.lower().endswith(".git")
+
+
+def is_plain_path(text, pattern: re.Pattern) -> bool:
+    """A relative path with no empty, `.` or `..` step."""
+    return isinstance(text, str) and bool(pattern.fullmatch(text)) and all(
+        step not in ("", ".", "..") for step in text.split("/"))
 
 # The two sentences the pipeline accepts from an outside caller, word for word.
 OWN = "I am a responsible author or maintainer"
@@ -67,28 +87,38 @@ def decide(inputs: dict, this_repository: str, ref: str, ask) -> dict:
     repository = inputs.get("repository", "").strip()
     commit = inputs.get("commit", "").strip()
     relationship = inputs.get("relationship", "").strip()
-    requested_by = inputs.get("requested_by", "").strip().lstrip("@")
     request_url = inputs.get("request_url", "").strip()
     config_path = inputs.get("comparator_config_path", "").strip() or "comparator.json"
     allow_fork = inputs.get("allow_fork", "").strip().lower() == "true"
 
-    if not REPOSITORY_RE.fullmatch(repository):
+    if not is_repository(this_repository):
+        raise Refusal("this run does not know which repository it is in")
+    if not is_repository(repository):
         raise Refusal(f"not a repository in owner/name form: {repository!r}")
     if not COMMIT_RE.fullmatch(commit):
         raise Refusal("the commit must be all 40 lowercase hexadecimal characters")
-    if not CONFIG_PATH_RE.fullmatch(config_path) or ".." in config_path.split("/"):
+    if not is_plain_path(config_path, CONFIG_PATH_RE):
         raise Refusal(f"not a comparator file path: {config_path!r}")
     arxiv_ids = parse_arxiv_ids(inputs.get("arxiv_ids", ""))
     if relationship not in ("own", "approved"):
         raise Refusal("relationship must be 'own' or 'approved'")
-    if request_url and not re.fullmatch(rf"https://github\.com/{re.escape(this_repository)}/issues/\d{{1,9}}", request_url):
-        raise Refusal("the request link must be an issue in this repository")
+    issue_number = ""
+    if request_url:
+        linked = ISSUE_URL_RE.fullmatch(request_url)
+        if not linked or linked.group(1).lower() != this_repository.lower():
+            raise Refusal("the request link must be an issue in this repository")
+        issue_number = str(int(linked.group(2)))
+        request_url = f"https://github.com/{this_repository}/issues/{issue_number}"
+    if relationship == "own" and request_url:
+        raise Refusal("a check of the maintainer's own repository names no request")
+    if relationship == "approved" and not request_url:
+        raise Refusal("give the issue in which the owner asked for the check")
 
     info = ask(f"/repos/{repository}")
     if not isinstance(info, dict) or not isinstance(info.get("full_name"), str):
         raise Refusal("GitHub did not describe the repository")
     full_name = info["full_name"]
-    if full_name.lower() != repository.lower() or not REPOSITORY_RE.fullmatch(full_name):
+    if full_name.lower() != repository.lower() or not is_repository(full_name):
         raise Refusal(f"GitHub knows this repository as {full_name!r}; ask for it under that name")
     if info.get("private") or info.get("visibility") not in (None, "public"):
         raise Refusal("the repository is not public")
@@ -107,19 +137,25 @@ def decide(inputs: dict, this_repository: str, ref: str, ask) -> dict:
 
     options = {"comparator_config_path": config_path}
     if relationship == "own":
-        if requested_by or request_url:
-            raise Refusal("a check of the maintainer's own repository names no requester")
         options["authorization_relationship"] = OWN
     else:
+        # The evidence is the issue itself, read from GitHub: opened here, by the account that owns
+        # the repository, and naming the repository. Nothing is taken on a maintainer's word.
         owner = info.get("owner") if isinstance(info.get("owner"), dict) else {}
-        if not LOGIN_RE.fullmatch(requested_by):
-            raise Refusal("name the GitHub account that asked for the check")
-        if not request_url:
-            raise Refusal("give the issue in which the owner asked for the check")
-        if owner.get("type") != "User" or str(owner.get("login", "")).lower() != requested_by.lower():
-            raise Refusal("the check must be asked for by the account that owns the repository")
+        login = str(owner.get("login", ""))
+        if owner.get("type") != "User" or not LOGIN_RE.fullmatch(login):
+            raise Refusal("an owner's request is accepted only for a repository owned by a personal account")
+        issue = ask(f"/repos/{this_repository}/issues/{issue_number}")
+        if not isinstance(issue, dict) or "pull_request" in issue:
+            raise Refusal("the request link is not an issue in this repository")
+        author = issue.get("user") if isinstance(issue.get("user"), dict) else {}
+        if str(author.get("login", "")).lower() != login.lower():
+            raise Refusal("the issue was not opened by the account that owns the repository")
+        said = f"{issue.get('title') or ''}\n{issue.get('body') or ''}".lower()
+        if full_name.lower() not in said:
+            raise Refusal("the issue does not name the repository")
         options["authorization_relationship"] = APPROVED
-        options["authorization_evidence"] = f"Asked for by the repository's owner, @{owner['login']}, in {request_url}"
+        options["authorization_evidence"] = f"Asked for by the repository's owner, @{login}, in {request_url}"
 
     return {
         "repository": full_name,
@@ -140,13 +176,20 @@ def ask_github(path: str, token: str = "", timeout: int = 30):
     request = urllib.request.Request(API + path, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read(2_000_000).decode("utf-8"))
+            body = response.read(MAX_ANSWER_BYTES + 1)
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            raise Refusal("GitHub has no such public repository or commit") from None
+            raise Refusal("GitHub has no such public repository, commit or issue") from None
         raise Refusal(f"GitHub answered {error.code}; try again") from None
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+    except (urllib.error.URLError, TimeoutError):
         raise Refusal("GitHub could not be reached; try again") from None
+    # A comparison carries the changes between the commit and the branch, which can be large.
+    if len(body) > MAX_ANSWER_BYTES:
+        raise Refusal("GitHub's answer was too large to read")
+    try:
+        return json.loads(body.decode("utf-8"))
+    except ValueError:
+        raise Refusal("GitHub's answer could not be read; try again") from None
 
 
 def main() -> int:

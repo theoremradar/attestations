@@ -56,7 +56,7 @@ reader needs only this one file.
 | `evidence.pipeline`, `evidence.pipeline_commit`, `evidence.profile` | The exact checking pipeline and its resource limits. |
 | `evidence.report_sha256` | SHA-256 of the pipeline's report file for that run. |
 | `authorization` | `maintainer`: the index's maintainer checked their own repository. `approved`: the repository's owner asked for the check. |
-| `request_url` | For `approved`, where the owner asked. Absent otherwise. |
+| `request_url` | For `approved`, the issue in the index's repository that the owner opened to ask. Always present for `approved`, never otherwise. |
 
 ## What `mechanically-checked` means
 
@@ -71,6 +71,9 @@ report. A record is made from that report and from nothing else.
 It does **not** mean that the statements say what the paper says. Nobody reviewed that: not a
 person, and not a model. A definition can be written so that a true-looking theorem says very
 little. Read the statement file, and the definitions it uses, before relying on a record.
+
+A record is made only from a report of the whole check, run to its end, that answers the request
+the run was started with. A report of an earlier stage is refused, whatever it says.
 
 It is also not a registration. The pipeline's authors describe a run outside their own registry
 as predictive only.

@@ -32,12 +32,8 @@ on:
         options:
           - own
           - approved
-      requested_by:
-        description: For approved, the GitHub account that asked. It must own the repository.
-        required: false
-        type: string
       request_url:
-        description: For approved, the issue here in which they asked
+        description: For approved, the issue here that the repository's owner opened to ask, naming the repository
         required: false
         type: string
       comparator_config_path:
@@ -60,6 +56,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      issues: read
     outputs:
       repository: ${{ steps.decide.outputs.repository }}
       commit: ${{ steps.decide.outputs.commit }}
@@ -75,13 +72,12 @@ jobs:
       - name: Decide whether the check may run
         id: decide
         env:
-          # Read-only, and used only to ask GitHub about public repositories.
+          # Read-only, and used only to ask GitHub about public repositories and this one's issues.
           GH_TOKEN: ${{ github.token }}
           INPUT_REPOSITORY: ${{ inputs.repository }}
           INPUT_COMMIT: ${{ inputs.commit }}
           INPUT_ARXIV_IDS: ${{ inputs.arxiv_ids }}
           INPUT_RELATIONSHIP: ${{ inputs.relationship }}
-          INPUT_REQUESTED_BY: ${{ inputs.requested_by }}
           INPUT_REQUEST_URL: ${{ inputs.request_url }}
           INPUT_COMPARATOR_CONFIG_PATH: ${{ inputs.comparator_config_path }}
           INPUT_ALLOW_FORK: ${{ inputs.allow_fork }}
@@ -122,14 +118,16 @@ jobs:
       AUTHORIZATION: ${{ needs.prepare.outputs.authorization }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
+      # The report is fetched first, into a directory outside the checkout, so that the token that
+      # can write here is not yet on this machine while a file from the checking job is unpacked.
       - name: Fetch the report
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mechanical-report-${{ needs.prepare.outputs.request_id }}
           path: ${{ runner.temp }}/report
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
       # Two runs can finish together. Each starts again from the newest main, writes its record,
       # rebuilds the index from every record, and pushes; a push that loses the race is retried.
       - name: Write the record and the index
@@ -139,13 +137,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for attempt in 1 2 3 4 5; do
             git fetch --quiet origin main
-            git reset --quiet --hard origin/main
+            git reset --quiet --hard FETCH_HEAD
             python3 -I scripts/record.py \
               --report "$RUNNER_TEMP/report/mechanical-report.json" \
               --repository "$REPOSITORY" --commit "$COMMIT" --arxiv-ids "$ARXIV_IDS" \
               --run-repository "$GITHUB_REPOSITORY" --run-url "$RUN_URL" \
               --pipeline-commit "$PIPELINE_COMMIT" --authorization "$AUTHORIZATION" \
-              --request-url "$REQUEST_URL"
+              --request-url "$REQUEST_URL" --request-id "$REQUEST_ID"
             git add records index.json
             if git diff --cached --quiet; then
               echo "Nothing new to record."

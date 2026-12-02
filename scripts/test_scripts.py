@@ -17,23 +17,28 @@ PIPELINE = "b" * 40
 RUN_URL = f"https://github.com/{HERE}/actions/runs/123"
 
 
-def github(repo=None, compare=None):
-    """A stand-in for GitHub's API: answers the two questions prepare asks."""
+def github(repo=None, compare=None, issue=None):
+    """A stand-in for GitHub's API: answers the questions prepare asks."""
     info = {"full_name": REPO, "private": False, "visibility": "public", "fork": False, "archived": False,
             "disabled": False, "default_branch": "main", "owner": {"login": "Someone", "type": "User"}}
     info.update(repo or {})
+    opened = {"number": 4, "user": {"login": "Someone"}, "title": "Please check my proof",
+              "body": f"The repository is {REPO}, at its newest commit."}
+    opened.update(issue or {})
     asked = []
 
     def ask(path):
         asked.append(path)
-        return {"status": compare or "ahead"} if "/compare/" in path else info
+        if "/compare/" in path:
+            return {"status": compare or "ahead"}
+        return opened if "/issues/" in path else info
     ask.asked = asked
     return ask
 
 
 def inputs(**changes):
     values = {"repository": REPO, "commit": COMMIT, "arxiv_ids": "2611.24958", "relationship": "own",
-              "requested_by": "", "request_url": "", "comparator_config_path": "comparator.json", "allow_fork": "false"}
+              "request_url": "", "comparator_config_path": "comparator.json", "allow_fork": "false"}
     values.update(changes)
     return values
 
@@ -59,27 +64,43 @@ class Prepare(unittest.TestCase):
         self.assertEqual(out["repository"], REPO)
 
     def test_an_owners_request_carries_the_exact_sentence_and_the_evidence(self):
-        url = f"https://github.com/{HERE}/issues/7"
-        out = decide(inputs(relationship="approved", requested_by="@someone", request_url=url))
+        url = f"https://github.com/{HERE}/issues/4"
+        ask = github()
+        out = decide(inputs(relationship="approved", request_url=url), ask)
         options = json.loads(out["options_json"])
-        self.assertEqual(options["authorization_relationship"], "I have approval from a responsible author or maintainer")
-        self.assertIn("@Someone", options["authorization_evidence"])
-        self.assertIn(url, options["authorization_evidence"])
+        self.assertEqual(options["authorization_relationship"], prepare.APPROVED)
+        self.assertEqual(options["authorization_evidence"], f"Asked for by the repository's owner, @Someone, in {url}")
         self.assertEqual(out["authorization"], "approved")
+        self.assertEqual(out["request_url"], url)
+        self.assertIn(f"/repos/{HERE}/issues/4", ask.asked)
 
-    def test_a_request_from_someone_who_does_not_own_the_repository_is_refused(self):
-        url = f"https://github.com/{HERE}/issues/7"
-        with self.assertRaisesRegex(prepare.Refusal, "owns the repository"):
-            decide(inputs(relationship="approved", requested_by="another", request_url=url))
-        with self.assertRaisesRegex(prepare.Refusal, "owns the repository"):
-            decide(inputs(relationship="approved", requested_by="Someone", request_url=url),
-                   github({"owner": {"login": "Someone", "type": "Organization"}}))
+    def test_the_issue_is_read_and_must_be_the_owners_own_request(self):
+        url = f"https://github.com/{HERE}/issues/4"
+        asking = inputs(relationship="approved", request_url=url)
+        with self.assertRaisesRegex(prepare.Refusal, "not opened by the account that owns"):
+            decide(asking, github(issue={"user": {"login": "another"}}))
+        with self.assertRaisesRegex(prepare.Refusal, "not an issue"):
+            decide(asking, github(issue={"pull_request": {"url": "x"}}))
+        with self.assertRaisesRegex(prepare.Refusal, "does not name the repository"):
+            decide(asking, github(issue={"body": "Please check my other repository."}))
+        with self.assertRaisesRegex(prepare.Refusal, "personal account"):
+            decide(asking, github(repo={"owner": {"login": "Someone", "type": "Organization"}}))
+        # The owner's name and the repository's are matched whatever their letter case.
+        decide(asking, github(issue={"user": {"login": "SOMEONE"}, "body": REPO.upper()}))
+
+    def test_the_request_link_is_written_one_way(self):
+        out = decide(inputs(relationship="approved", request_url=f"https://github.com/{HERE.upper()}/issues/0004"))
+        self.assertEqual(out["request_url"], f"https://github.com/{HERE}/issues/4")
 
     def test_an_owners_request_needs_its_issue_and_the_issue_must_be_here(self):
-        with self.assertRaisesRegex(prepare.Refusal, "issue in which"):
-            decide(inputs(relationship="approved", requested_by="Someone"))
+        with self.assertRaisesRegex(prepare.Refusal, "issue in which the owner asked"):
+            decide(inputs(relationship="approved"))
         with self.assertRaisesRegex(prepare.Refusal, "issue in this repository"):
-            decide(inputs(relationship="approved", requested_by="Someone", request_url="https://github.com/other/place/issues/7"))
+            decide(inputs(relationship="approved", request_url="https://github.com/other/place/issues/7"))
+        with self.assertRaisesRegex(prepare.Refusal, "issue in this repository"):
+            decide(inputs(relationship="approved", request_url=f"https://github.com/{HERE}/issues/\u0664"))
+        with self.assertRaisesRegex(prepare.Refusal, "names no request"):
+            decide(inputs(request_url=f"https://github.com/{HERE}/issues/4"))
 
     def test_a_fork_is_refused_unless_allowed(self):
         with self.assertRaisesRegex(prepare.Refusal, "fork"):
@@ -105,13 +126,21 @@ class Prepare(unittest.TestCase):
                inputs(commit="A" * 40), inputs(arxiv_ids=""), inputs(arxiv_ids="2611.24958v1"),
                inputs(arxiv_ids="math/0601001"), inputs(arxiv_ids=",".join(f"2611.{n:05d}" for n in range(6))),
                inputs(relationship="mine"), inputs(comparator_config_path="../x.json"),
-               inputs(comparator_config_path="a b.json"), inputs(requested_by="Someone")]
+               inputs(comparator_config_path="a b.json"), inputs(comparator_config_path="a/./x.json"),
+               inputs(comparator_config_path="a//x.json"),
+               # A name that is a step in a path, or that GitHub itself does not allow.
+               inputs(repository="Someone/.."), inputs(repository="Someone/."), inputs(repository="Someone/proof.git"),
+               # Digits of another script are not digits here.
+               inputs(arxiv_ids="\u0662\u0666\u0661\u0661.24958")]
         for values in bad:
             ask = github()
             with self.assertRaises(prepare.Refusal, msg=values):
                 decide(values, ask)
-            if values.get("requested_by") != "Someone":
-                self.assertEqual(ask.asked, [], msg=values)
+            self.assertEqual(ask.asked, [], msg=values)
+
+    def test_github_calling_the_repository_by_an_unsafe_name_is_refused(self):
+        with self.assertRaises(prepare.Refusal):
+            decide(inputs(repository="Someone/x"), github(repo={"full_name": "Someone/.."}))
 
     def test_a_run_from_another_branch_is_refused(self):
         with self.assertRaisesRegex(prepare.Refusal, "main branch"):
@@ -204,16 +233,58 @@ class Record(unittest.TestCase):
                   {"comparator": {"theorem_names": []}},
                   {"comparator": {"theorem_names": "Proof.main"}},
                   {"lean_toolchain": "leanprover/lean4:v4; rm -rf /"},
-                  {"checked_at": "yesterday"}]
+                  {"checked_at": "yesterday"},
+                  # A moment that never was, and one written in another script's digits.
+                  {"checked_at": "9999-99-99T99:99:99Z"},
+                  {"checked_at": "2026-12-02T18:42:1\u0668Z"},
+                  {"challenge": {"path": "sub/./Challenge.lean", "sha256": "c" * 64}},
+                  {"challenge": {"path": "sub//Challenge.lean", "sha256": "c" * 64}},
+                  # Characters nobody can see, or that reorder what is shown.
+                  {"comparator": {"theorem_names": ["Proof.\u202emain"]}},
+                  {"comparator": {"theorem_names": ["Proof.\u200bmain"]}},
+                  {"comparator": {"theorem_names": ["Proof.\x9bmain"]}},
+                  {"comparator": {"theorem_names": ["Proof.\U000e0041main"]}},
+                  {"comparator": {"theorem_names": ["Proof.\ue000main"]}}]
         for change in unsafe:
             with self.assertRaises(record.Rejected, msg=change):
                 make(report(**change))
+
+    def test_a_repository_name_that_is_a_step_in_a_path_is_refused(self):
+        for name in ("Someone/..", "Someone/.", "Someone/proof.git", "Someone/some-proof\n"):
+            with self.assertRaises(record.Rejected, msg=name):
+                make(report(source={"repository": name, "commit": COMMIT}), repository=name)
+
+    def test_only_a_check_run_to_its_end_counts(self):
+        for stage in ("metadata", "build", "", None):
+            with self.assertRaisesRegex(record.Rejected, "end of the check", msg=stage):
+                make(report(stage=stage))
+
+    def test_the_report_must_answer_this_request(self):
+        mine = report(submission={"submission_id": "552fd3e1d070"})
+        self.assertEqual(make(mine, request_id="552fd3e1d070")["subject"]["commit"], COMMIT)
+        with self.assertRaisesRegex(record.Rejected, "different request"):
+            make(mine, request_id="000000000000")
+        with self.assertRaisesRegex(record.Rejected, "different request"):
+            make(report(), request_id="552fd3e1d070")
+        with self.assertRaises(record.Rejected):
+            make(mine, request_id="../x")
+
+    def test_a_request_link_goes_with_an_owners_request_and_only_with_it(self):
+        url = f"https://github.com/{HERE}/issues/4"
+        with self.assertRaisesRegex(record.Rejected, "only with it"):
+            make(request_url=url)
+        with self.assertRaisesRegex(record.Rejected, "only with it"):
+            make(authorization="approved")
 
     def test_the_run_and_request_links_must_belong_to_this_repository(self):
         with self.assertRaises(record.Rejected):
             make(run_url="https://github.com/another/place/actions/runs/123")
         with self.assertRaises(record.Rejected):
-            make(request_url="https://example.com/issues/1")
+            make(request_url="https://example.com/issues/1", authorization="approved")
+        with self.assertRaises(record.Rejected):
+            make(request_url=f"https://github.com/{HERE}/issues/\u0664", authorization="approved")
+        with self.assertRaises(record.Rejected):
+            make(run_url=f"https://github.com/{HERE}/actions/runs/12\u0663")
         url = f"https://github.com/{HERE}/issues/4"
         self.assertEqual(make(request_url=url, authorization="approved")["request_url"], url)
 

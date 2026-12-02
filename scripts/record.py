@@ -13,18 +13,20 @@ A record is written only when all of these hold:
 
     python3 -I scripts/record.py --report R --repository owner/name --commit SHA \
         --arxiv-ids 2611.24958 --run-repository owner/name --run-url URL --pipeline-commit SHA \
-        --authorization maintainer [--request-url URL] [--root .]
+        --authorization maintainer [--request-url URL] [--request-id ID] [--root .]
     python3 -I scripts/record.py --rebuild-index [--root .]
 """
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
 import pathlib
 import re
 import sys
+import unicodedata
 
 SCHEMA_VERSION = 1
 KIND = "mechanically-checked"
@@ -36,23 +38,59 @@ MAX_NAMES = 2000
 REPOSITORY_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-ARXIV_ID_RE = re.compile(r"^\d{4}\.\d{4,5}$")
-ARXIV_IN_TEXT_RE = re.compile(r"(?i)(?:\barxiv[:/][ \t]*|arxiv\.org/(?:abs|pdf)/)(\d{4}\.\d{4,5})(?:v\d+)?(?![0-9])")
+# Digits are written [0-9] throughout: in Python, \d also matches digits of other scripts.
+ARXIV_ID_RE = re.compile(r"^[0-9]{4}\.[0-9]{4,5}$")
+ARXIV_IN_TEXT_RE = re.compile(r"(?i)(?:\barxiv[:/][ \t]*|arxiv\.org/(?:abs|pdf)/)([0-9]{4}\.[0-9]{4,5})(?:v[0-9]+)?(?![0-9])")
 LEAN_PATH_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}\.lean$")
 # A Lean declaration name: letters of any script, digits, and the few marks names use.
-# A prime is common (`lemma'`). No spaces, no control characters, nothing a page could read as
-# markup; a reader of the index must still escape names before showing them.
+# A prime is common (`lemma'`). No spaces, nothing a page could read as markup, and (checked in
+# is_lean_name) no control, formatting, private-use or unassigned character: those are invisible
+# or reorder what is shown, so a name could read as another. A reader of the index must still
+# escape names before showing them.
 LEAN_NAME_RE = re.compile(r"^[^\s<>\"`&\\\x00-\x1f\x7f]{1,300}$")
+HIDDEN_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn"}
 TOOLCHAIN_RE = re.compile(r"^leanprover/lean4:v[0-9A-Za-z.+-]{1,60}$")
-TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-RUN_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/actions/runs/\d{1,20}$")
-ISSUE_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/issues/\d{1,9}$")
+TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+RUN_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100})/actions/runs/[0-9]{1,20}$")
+ISSUE_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100})/issues/[0-9]{1,9}$")
+REQUEST_ID_RE = re.compile(r"^[0-9a-z]{12}$")
 # The relationships under which a repository says a source's results are what it proves.
 VERIFYING_RELATIONSHIPS = {"formalizes", "independently-proves"}
 
 
 class Rejected(Exception):
     """The report does not support a record. The message says which check failed."""
+
+
+def is_repository(text) -> bool:
+    """owner/name as GitHub writes one. A name of `.` or `..`, or one ending in `.git`, is refused:
+    a record's place on disk is built from this."""
+    if not isinstance(text, str) or not REPOSITORY_RE.fullmatch(text):
+        return False
+    name = text.split("/", 1)[1]
+    return name not in (".", "..") and not name.lower().endswith(".git")
+
+
+def is_lean_path(text) -> bool:
+    """A relative path to a Lean file with no empty, `.` or `..` step."""
+    return isinstance(text, str) and bool(LEAN_PATH_RE.fullmatch(text)) and all(
+        step not in ("", ".", "..") for step in text.split("/"))
+
+
+def is_lean_name(text) -> bool:
+    return isinstance(text, str) and bool(LEAN_NAME_RE.fullmatch(text)) and not any(
+        unicodedata.category(ch) in HIDDEN_CATEGORIES for ch in text)
+
+
+def is_time(text) -> bool:
+    """A real moment written as 2026-12-02T18:42:18Z, in ASCII digits."""
+    if not isinstance(text, str) or not TIME_RE.fullmatch(text):
+        return False
+    try:
+        datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
 
 
 def read_report(path: pathlib.Path) -> tuple[dict, str]:
@@ -75,7 +113,7 @@ def _names(value, what: str) -> list[str]:
     if not isinstance(value, list) or len(value) > MAX_NAMES:
         raise Rejected(f"{what} is not a list of names")
     for name in value:
-        if not isinstance(name, str) or not LEAN_NAME_RE.fullmatch(name):
+        if not is_lean_name(name):
             raise Rejected(f"{what} holds something that is not a declaration name")
     return list(value)
 
@@ -96,20 +134,25 @@ def papers_formalized(report: dict) -> set[str]:
 
 def make_record(report: dict, report_sha256: str, *, repository: str, commit: str, arxiv_ids: list[str],
                 run_repository: str, run_url: str, pipeline_commit: str, authorization: str,
-                request_url: str = "") -> dict:
-    if not REPOSITORY_RE.fullmatch(repository) or not COMMIT_RE.fullmatch(commit):
+                request_url: str = "", request_id: str = "") -> dict:
+    if not is_repository(repository) or not COMMIT_RE.fullmatch(commit):
         raise Rejected("the request's repository or commit is not in the expected form")
-    if not REPOSITORY_RE.fullmatch(run_repository) or not COMMIT_RE.fullmatch(pipeline_commit):
+    if not is_repository(run_repository) or not COMMIT_RE.fullmatch(pipeline_commit):
         raise Rejected("the run's repository or pipeline commit is not in the expected form")
     matched = RUN_URL_RE.fullmatch(run_url)
     if not matched or matched.group(1) != run_repository:
         raise Rejected("the run's address is not a run of this repository")
     if authorization not in ("maintainer", "approved"):
         raise Rejected("authorization must be 'maintainer' or 'approved'")
+    # An owner's request always carries the issue in which they asked; a maintainer's own never does.
+    if bool(request_url) != (authorization == "approved"):
+        raise Rejected("a request link goes with 'approved', and only with it")
     if request_url:
         issue = ISSUE_URL_RE.fullmatch(request_url)
-        if not issue or issue.group(1) != run_repository:
+        if not issue or issue.group(1).lower() != run_repository.lower():
             raise Rejected("the request link is not an issue in this repository")
+    if request_id and not REQUEST_ID_RE.fullmatch(request_id):
+        raise Rejected("the request's id is not in the expected form")
     if not arxiv_ids or len(arxiv_ids) != len(set(arxiv_ids)) or not all(ARXIV_ID_RE.fullmatch(i) for i in arxiv_ids):
         raise Rejected("the papers are not distinct arXiv identifiers")
 
@@ -117,6 +160,13 @@ def make_record(report: dict, report_sha256: str, *, repository: str, commit: st
         raise Rejected("the report is not schema version 2")
     if report.get("status") != "pass" or report.get("errors") not in ([], None):
         raise Rejected(f"the run did not pass (status {str(report.get('status'))[:40]!r})")
+    # A report can say "pass" for an early stage. Only the whole check, run to its end, counts.
+    if report.get("stage") != "complete":
+        raise Rejected("the run did not reach the end of the check")
+    if request_id:
+        submission = report.get("submission") if isinstance(report.get("submission"), dict) else {}
+        if submission.get("submission_id") != request_id:
+            raise Rejected("the report answers a different request")
     source = report.get("source") if isinstance(report.get("source"), dict) else {}
     if str(source.get("repository", "")).lower() != repository.lower() or source.get("commit") != commit:
         raise Rejected("the report is about a different repository or commit")
@@ -130,7 +180,7 @@ def make_record(report: dict, report_sha256: str, *, repository: str, commit: st
 
     challenge = report.get("challenge") if isinstance(report.get("challenge"), dict) else {}
     path, digest = challenge.get("path"), challenge.get("sha256")
-    if not isinstance(path, str) or not LEAN_PATH_RE.fullmatch(path) or ".." in path.split("/") or "//" in path:
+    if not is_lean_path(path):
         raise Rejected("the statement file's path is not a plain path to a Lean file")
     if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
         raise Rejected("the statement file has no SHA-256")
@@ -142,7 +192,7 @@ def make_record(report: dict, report_sha256: str, *, repository: str, commit: st
     toolchain, checked_at = report.get("lean_toolchain"), report.get("checked_at")
     if not isinstance(toolchain, str) or not TOOLCHAIN_RE.fullmatch(toolchain):
         raise Rejected("the Lean toolchain is not in the expected form")
-    if not isinstance(checked_at, str) or not TIME_RE.fullmatch(checked_at):
+    if not is_time(checked_at):
         raise Rejected("the time of the check is not in the expected form")
 
     said = papers_formalized(report)
@@ -212,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", default=".", help="this repository's checkout")
     parser.add_argument("--rebuild-index", action="store_true")
     for name in ("report", "repository", "commit", "arxiv-ids", "run-repository", "run-url", "pipeline-commit",
-                 "authorization", "request-url"):
+                 "authorization", "request-url", "request-id"):
         parser.add_argument(f"--{name}", default="")
     args = parser.parse_args(argv)
     root = pathlib.Path(args.root)
@@ -226,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
             report, digest, repository=args.repository, commit=args.commit,
             arxiv_ids=[i for i in args.arxiv_ids.split(",") if i], run_repository=args.run_repository,
             run_url=args.run_url, pipeline_commit=args.pipeline_commit, authorization=args.authorization,
-            request_url=args.request_url)
+            request_url=args.request_url, request_id=args.request_id)
     except Rejected as rejected:
         print(f"::error::No record written: {rejected}")
         return 1
